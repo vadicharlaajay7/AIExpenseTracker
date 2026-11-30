@@ -2,13 +2,6 @@
 //  GeminiRequest.swift
 //  AIExpenseTracker
 //
-//  Created by Ajay on 17/11/26.
-//
-
-//
-//  GeminiRequest.swift
-//  AIExpenseTracker
-//
 import Foundation
 
 // MARK: - Request Models
@@ -31,10 +24,16 @@ struct InlineData: Encodable {
     let data: String // Base64 image string
 }
 
+struct ThinkingConfig: Encodable {
+    let thinkingLevel: String   // "minimal" | "low" | "medium" | "high" (Gemini 3 family)
+}
+
 struct GenerationConfig: Encodable {
     let responseMimeType: String
     let responseSchema: GeminiSchema?
     let temperature: Double?
+    var thinkingConfig: ThinkingConfig? = nil
+    var maxOutputTokens: Int? = nil
 }
 
 /// Minimal OpenAPI-style schema so Gemini is forced to return exact keys/types.
@@ -43,15 +42,23 @@ final class GeminiSchema: Encodable {
     let description: String?
     let properties: [String: GeminiSchema]?
     let required: [String]?
+    let enumValues: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case type, description, properties, required
+        case enumValues = "enum"
+    }
 
     init(type: String,
          description: String? = nil,
          properties: [String: GeminiSchema]? = nil,
-         required: [String]? = nil) {
+         required: [String]? = nil,
+         enumValues: [String]? = nil) {
         self.type = type
         self.description = description
         self.properties = properties
         self.required = required
+        self.enumValues = enumValues
     }
 
     static let expense = GeminiSchema(
@@ -61,10 +68,13 @@ final class GeminiSchema: Encodable {
             "date":           GeminiSchema(type: "STRING", description: "YYYY-MM-DD if possible"),
             "totalAmount":    GeminiSchema(type: "NUMBER"),
             "taxAmount":      GeminiSchema(type: "NUMBER", description: "0 if no tax shown"),
-            "category":       GeminiSchema(type: "STRING", description: "Food, Travel, Shopping, Utilities, Entertainment, Health, Other"),
+            "currency":       GeminiSchema(type: "STRING",
+                                           description: "ISO 4217 code such as INR or USD. Infer from the symbol (₹ = INR, $ = USD)."),
+            "category":       GeminiSchema(type: "STRING",
+                                           enumValues: ExpenseCategory.allCases.map(\.rawValue)),
             "isSubscription": GeminiSchema(type: "BOOLEAN")
         ],
-        required: ["merchantName", "date", "totalAmount", "taxAmount", "category", "isSubscription"]
+        required: ["merchantName", "date", "totalAmount", "taxAmount", "currency", "category", "isSubscription"]
     )
 }
 

@@ -2,40 +2,48 @@
 //  ExpenseScannerViewModel.swift
 //  AIExpenseTracker
 //
-//  Created by Ajay on 17/11/26.
-//
+
 import SwiftUI
 import PhotosUI
 import Combine
 @MainActor
-class ExpenseScannerViewModel: ObservableObject {
+final class ExpenseScannerViewModel: ObservableObject {
     @Published var selectedImage: UIImage?
-    @Published var scannedExpense: ExpenseReceipt? // Renamed to match ContentView
-    @Published var isLoading: Bool = false
+    @Published var scannedExpense: ExpenseReceipt?
+    @Published var isLoading = false
     @Published var errorMessage: String?
-    
-    // REQUIRED: The property the PhotosPicker binds to in ContentView
+    @Published var isReviewed = false
+    @Published var stage: ScanStage = .idle
+    @Published var scanDuration: TimeInterval?
+
+    // The property the PhotosPicker binds to in ContentView
     @Published var imageSelection: PhotosPickerItem? = nil {
         didSet {
-            if let imageSelection {
-                loadTransferable(from: imageSelection)
-            }
+            guard let imageSelection else { return }
+            loadTransferable(from: imageSelection)
         }
     }
 
-    private let aiService = AIExpenseService()
-    
-    // REQUIRED: Converts the system photo picker item into a usable UIImage
-    private func loadTransferable(from imageSelection: PhotosPickerItem) {
-        Task {
+    private let service: ExpenseExtracting
+    private var scanTask: Task<Void, Never>?
+
+    init(service: ExpenseExtracting = AIExpenseService()) {
+        self.service = service
+    }
+
+    /// Cancels any scan in flight so two quick picks cannot race each other.
+    private func loadTransferable(from item: PhotosPickerItem) {
+        scanTask?.cancel()
+        scanTask = Task {
             do {
-                if let data = try await imageSelection.loadTransferable(type: Data.self),
-                   let uiImage = UIImage(data: data) {
-                    self.selectedImage = uiImage
-                    await analyzeReceipt(image: uiImage)
+                guard let data = try await item.loadTransferable(type: Data.self),
+                      let uiImage = UIImage(data: data) else {
+                    errorMessage = "Could not read the selected image."
+                    return
                 }
+                await analyzeReceipt(image: uiImage)
             } catch {
-                self.errorMessage = "Failed to load the selected image."
+                if !Task.isCancelled { errorMessage = "Failed to load the selected image." }
             }
         }
     }
@@ -45,22 +53,47 @@ class ExpenseScannerViewModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         scannedExpense = nil
+        isReviewed = false
+        scanDuration = nil
+        stage = .reading
+        let started = Date()
 
         do {
-            scannedExpense = try await aiService.extractExpense(from: image)
+            let receipt = try await service.extractExpense(from: image) { [weak self] newStage in
+                Task { @MainActor in self?.stage = newStage }
+            }
+            guard !Task.isCancelled else { return }   // a newer scan owns the UI now
+            scannedExpense = receipt
+            scanDuration = Date().timeIntervalSince(started)
         } catch {
-            // Shows the REAL reason instead of always blaming the API key
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
-            print(error)
         }
 
+        stage = .idle
         isLoading = false
     }
 
+    /// Re-runs the scan on the image already on screen.
+    func retry() {
+        guard let image = selectedImage else { return }
+        scanTask?.cancel()
+        scanTask = Task { await analyzeReceipt(image: image) }
+    }
+
+    func markReviewed() {
+        isReviewed = true
+    }
+
     func reset() {
+        scanTask?.cancel()
         selectedImage = nil
         scannedExpense = nil
         errorMessage = nil
+        isLoading = false
+        isReviewed = false
+        scanDuration = nil
+        stage = .idle
         imageSelection = nil
     }
 }
