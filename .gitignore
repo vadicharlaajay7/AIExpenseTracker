@@ -1,0 +1,6 @@
+*Secrets.swift
+*.xcconfig
+*.xcuserstate
+xcuserdata/
+DerivedData/
+.DS_Store
