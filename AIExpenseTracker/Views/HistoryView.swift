@@ -54,7 +54,10 @@ struct HistoryView: View {
             .navigationTitle("History")
             .searchable(text: $searchText, prompt: "Search merchants")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { filterMenu }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !filtered.isEmpty { exportLink }
+                    filterMenu
+                }
             }
             .sheet(item: $editing) { expense in
                 EditExpenseView(draft: ExpenseDraft(saved: expense), title: "Edit Expense") { newDraft in
@@ -154,6 +157,17 @@ struct HistoryView: View {
                   ? "line.3.horizontal.decrease.circle"
                   : "line.3.horizontal.decrease.circle.fill")
         }
+    }
+
+    // MARK: - CSV export (exports exactly what the current search and filter show)
+    private var exportFilename: String {
+        "expenses-\(Date().formatted(.iso8601.year().month().day())).csv"
+    }
+
+    private var exportLink: some View {
+        ShareLink(item: CSVDocument(text: CSVExporter.csv(from: filtered.map(\.snapshot)),
+                                    filename: exportFilename),
+                  preview: SharePreview(exportFilename, image: Image(systemName: "tablecells")))
     }
 
     // MARK: - Helpers
