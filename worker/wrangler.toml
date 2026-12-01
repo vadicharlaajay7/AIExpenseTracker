@@ -1,0 +1,16 @@
+name = "expense-gemini-proxy"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+
+# Models the app may call. Anything else gets 404 (the app then tries its next model).
+[vars]
+ALLOWED_MODELS = "gemini-3.5-flash-lite,gemini-3.8-flash,gemini-flash-latest"
+
+# Cloudflare rate limiter: 10 requests per 60 seconds per client IP (counted per Cloudflare location).
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 10
+  period = 60

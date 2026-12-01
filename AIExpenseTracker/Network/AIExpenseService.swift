@@ -34,7 +34,7 @@ enum ExpenseServiceError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingKey:
-            return "API key not set. Paste your key in Secrets.swift."
+            return "Backend URL not set. Add your Worker URL in AppConfig.swift."
         case .imageEncoding:
             return "Could not encode the selected image."
         case .api(let status, let message):
@@ -125,7 +125,7 @@ enum ReceiptTextRecognizer {
         }
     }
 }
-private let models = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]
+private let models = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"]
 // MARK: - Service
 final class AIExpenseService: ExpenseExtracting {
 
@@ -143,8 +143,8 @@ final class AIExpenseService: ExpenseExtracting {
     private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "AIExpenseTracker",
                              category: "AIExpenseService")
 
-    private func endpoint(for model: String) -> URL {
-        URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!
+    private func endpoint(for model: String) throws -> URL {
+        URL(string: "\(AppConfig.proxyBaseURL.absoluteString)/v1beta/models/\(model):generateContent")!
     }
 
     // Ephemeral session: no stale cache, fails fast instead of hanging for a minute.
@@ -165,7 +165,7 @@ final class AIExpenseService: ExpenseExtracting {
 
     func extractExpense(from image: UIImage,
                         onStage: @escaping @Sendable (ScanStage) -> Void) async throws -> ExpenseReceipt {
-        guard Secrets.isConfigured else { throw ExpenseServiceError.missingKey }
+        guard AppConfig.isConfigured else { throw ExpenseServiceError.missingKey }
         let started = Date()
 
         // 1. Choose the input: OCR text (fast) or the photo (fallback)
@@ -214,11 +214,11 @@ final class AIExpenseService: ExpenseExtracting {
             for attempt in 1...maxAttemptsPerModel {
                 try Task.checkCancellation()
 
-                var request = URLRequest(url: endpoint(for: model))
+                var request = URLRequest(url: try endpoint(for: model))
                 request.httpMethod = "POST"
                 request.assumesHTTP3Capable = false            // avoids QUIC stalls on some Indian ISPs/VPNs
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue(Secrets.geminiAPIKey, forHTTPHeaderField: "x-goog-api-key")
+             
                 request.httpBody = try makeBody(includeThinking: includeThinking)
 
                 var delay = Double(attempt)                      // 1s, 2s
