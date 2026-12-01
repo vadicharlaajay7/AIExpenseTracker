@@ -56,7 +56,7 @@ final class ExpenseScannerViewModelTests: XCTestCase {
         let vm = ExpenseScannerViewModel(service: MockService(.success(sample)))
 
         await vm.analyzeReceipt(image: UIImage())
-        vm.markReviewed()
+        vm.isReviewed = true
         XCTAssertTrue(vm.isReviewed)
 
         await vm.analyzeReceipt(image: UIImage())

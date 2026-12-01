@@ -2,15 +2,16 @@
 //  AIExpenseTrackerApp.swift
 //  AIExpenseTracker
 //
-//  Created by Ajay on 17/11/26.
-//
+
 import SwiftUI
+import SwiftData
 
 @main
 struct AIExpenseTrackerApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
         }
+        .modelContainer(for: SavedExpense.self)
     }
 }

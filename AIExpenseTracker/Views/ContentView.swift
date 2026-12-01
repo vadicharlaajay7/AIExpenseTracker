@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import SwiftData
 import PhotosUI
 
 // MARK: - Category styling
@@ -33,9 +34,14 @@ extension ExpenseCategory {
     }
 }
 
-// MARK: - Main screen
+// MARK: - Scan screen
 struct ContentView: View {
+    @Environment(\.modelContext) private var modelContext
     @StateObject private var viewModel = ExpenseScannerViewModel()
+
+    @State private var showEditor = false
+    @State private var showSaveError = false
+    @State private var saveErrorMessage = ""
 
     var body: some View {
         NavigationStack {
@@ -51,9 +57,9 @@ struct ContentView: View {
                 .animation(.spring(response: 0.45, dampingFraction: 0.85), value: viewModel.scannedExpense)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("Expense Scanner")
+            .navigationTitle("Scan Receipt")
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     if viewModel.selectedImage != nil {
                         Button {
                             withAnimation { viewModel.reset() }
@@ -64,16 +70,36 @@ struct ContentView: View {
                     }
                 }
             }
-            .onChange(of: viewModel.scannedExpense) { newValue in
+            .onChange(of: viewModel.scannedExpense) { _, newValue in
                 if newValue != nil {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 }
             }
-            .onChange(of: viewModel.errorMessage) { newValue in
+            .onChange(of: viewModel.errorMessage) { _, newValue in
                 if newValue != nil {
                     UINotificationFeedbackGenerator().notificationOccurred(.error)
                 }
             }
+            .sheet(isPresented: $showEditor) {
+                if let draft = viewModel.draft {
+                    EditExpenseView(draft: draft, title: "Review Details") { viewModel.updateDraft($0) }
+                }
+            }
+            .alert("Couldn't save", isPresented: $showSaveError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(saveErrorMessage)
+            }
+        }
+    }
+
+    private func save() {
+        do {
+            try viewModel.save(in: modelContext)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            saveErrorMessage = error.localizedDescription
+            showSaveError = true
         }
     }
 
@@ -153,24 +179,27 @@ struct ContentView: View {
             SkeletonCard()
         } else if let message = viewModel.errorMessage {
             errorCard(message)
-        } else if let expense = viewModel.scannedExpense {
-            resultCard(expense)
+        } else if let draft = viewModel.draft {
+            resultCard(draft)
         }
     }
 
-    private func resultCard(_ expense: ExpenseReceipt) -> some View {
-        VStack(spacing: 0) {
+    private func resultCard(_ draft: ExpenseDraft) -> some View {
+        let tint = draft.category.color
+        let currency = draft.currencyCode
+
+        return VStack(spacing: 0) {
             // Hero
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    categoryChip(expense.category)
+                    categoryChip(draft.category)
                     Spacer()
-                    if expense.isSubscription { subscriptionBadge }
+                    if draft.isSubscription { subscriptionBadge }
                 }
-                Text(expense.merchantName)
+                Text(draft.merchantName)
                     .font(.title3.weight(.semibold))
                     .lineLimit(2)
-                Text(expense.formattedTotal)
+                Text(draft.formattedTotal)
                     .font(.system(size: 42, weight: .bold, design: .rounded))
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
@@ -178,20 +207,32 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
             .background(
-                LinearGradient(colors: [expense.category.color.opacity(0.22), expense.category.color.opacity(0.06)],
+                LinearGradient(colors: [tint.opacity(0.22), tint.opacity(0.06)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             )
 
             // Details
             VStack(spacing: 16) {
                 detailRow(icon: "calendar", title: "Date",
-                          value: expense.parsedDate?.formatted(date: .abbreviated, time: .omitted) ?? expense.date)
-                detailRow(icon: "percent", title: "Tax", value: expense.formattedTax)
-                detailRow(icon: "banknote", title: "Before tax",
-                          value: (expense.totalAmount - expense.taxAmount).formatted(.currency(code: expense.currencyCode)))
-                detailRow(icon: "coloncurrencysign.circle", title: "Currency", value: expense.currencyCode)
+                          value: draft.date.formatted(date: .abbreviated, time: .omitted))
+                detailRow(icon: "percent", title: "Tax",
+                          value: draft.tax?.formatted(.currency(code: currency)) ?? draft.taxText)
+                if let total = draft.total, let tax = draft.tax {
+                    detailRow(icon: "banknote", title: "Before tax",
+                              value: (total - tax).formatted(.currency(code: currency)))
+                }
+                detailRow(icon: "coloncurrencysign.circle", title: "Currency", value: currency)
             }
             .padding(20)
+
+            if let error = draft.validationError {
+                Label("Fix before saving: \(error.localizedDescription)",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundColor(.orange)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+            }
 
             if let seconds = viewModel.scanDuration {
                 Text("Extracted in \(seconds, specifier: "%.1f") s")
@@ -200,21 +241,33 @@ struct ContentView: View {
                     .padding(.bottom, 12)
             }
 
-            Button {
-                withAnimation {
-                    viewModel.markReviewed()
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+            // Actions
+            HStack(spacing: 12) {
+                Button { showEditor = true } label: {
+                    Label("Edit", systemImage: "pencil")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Color(.tertiarySystemFill))
+                        .foregroundColor(.primary)
+                        .clipShape(Capsule())
                 }
-            } label: {
-                Label(viewModel.isReviewed ? "Reviewed" : "Mark as Reviewed",
-                      systemImage: viewModel.isReviewed ? "checkmark.circle.fill" : "checkmark.circle")
-                    .font(.headline)
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-                    .background(viewModel.isReviewed ? Color.green : Color.black)
+                .disabled(viewModel.isReviewed)
+
+                Button { save() } label: {
+                    Label(viewModel.isReviewed ? "Saved" : "Save to History",
+                          systemImage: viewModel.isReviewed ? "checkmark.circle.fill" : "tray.and.arrow.down.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(viewModel.isReviewed ? Color.green : Color.indigo)
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                        .opacity(draft.validationError != nil && !viewModel.isReviewed ? 0.5 : 1)
+                }
+                .disabled(viewModel.isReviewed || draft.validationError != nil)
             }
-            .disabled(viewModel.isReviewed)
+            .padding(16)
         }
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))

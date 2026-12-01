@@ -5,14 +5,33 @@
 
 import SwiftUI
 import PhotosUI
+import SwiftData
 import Combine
+
+enum ThumbnailMaker {
+    /// Small JPEG for the history list (keeps the database light).
+    static func jpegData(from image: UIImage, maxDimension: CGFloat = 240) -> Data? {
+        let longest = max(image.size.width, image.size.height)
+        guard longest > 0 else { return nil }
+        let scale = min(1, maxDimension / longest)
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        return resized.jpegData(compressionQuality: 0.6)
+    }
+}
+
 @MainActor
 final class ExpenseScannerViewModel: ObservableObject {
     @Published var selectedImage: UIImage?
     @Published var scannedExpense: ExpenseReceipt?
+    @Published var draft: ExpenseDraft?              // editable copy of scannedExpense
     @Published var isLoading = false
     @Published var errorMessage: String?
-    @Published var isReviewed = false
+    @Published var isReviewed = false                // true once saved to history
     @Published var stage: ScanStage = .idle
     @Published var scanDuration: TimeInterval?
 
@@ -53,6 +72,7 @@ final class ExpenseScannerViewModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         scannedExpense = nil
+        draft = nil
         isReviewed = false
         scanDuration = nil
         stage = .reading
@@ -64,6 +84,7 @@ final class ExpenseScannerViewModel: ObservableObject {
             }
             guard !Task.isCancelled else { return }   // a newer scan owns the UI now
             scannedExpense = receipt
+            draft = ExpenseDraft(receipt: receipt)
             scanDuration = Date().timeIntervalSince(started)
         } catch {
             guard !Task.isCancelled else { return }
@@ -81,7 +102,24 @@ final class ExpenseScannerViewModel: ObservableObject {
         scanTask = Task { await analyzeReceipt(image: image) }
     }
 
-    func markReviewed() {
+    // MARK: - Editing & saving
+    /// Replaces the draft with the user's edits. Ignored once the receipt is saved.
+    func updateDraft(_ newDraft: ExpenseDraft) {
+        guard !isReviewed else { return }
+        draft = newDraft
+    }
+
+    /// Saves the current draft to SwiftData. Throws if the draft is invalid. Saving twice is a no-op.
+    func save(in context: ModelContext) throws {
+        guard let draft, !isReviewed else { return }
+        if let error = draft.validationError { throw error }
+
+        let thumbnail = selectedImage.flatMap { ThumbnailMaker.jpegData(from: $0) }
+        guard let expense = SavedExpense.make(from: draft, thumbnailData: thumbnail) else {
+            throw ExpenseDraft.ValidationError.invalidTotal
+        }
+        context.insert(expense)
+        try context.save()
         isReviewed = true
     }
 
@@ -89,6 +127,7 @@ final class ExpenseScannerViewModel: ObservableObject {
         scanTask?.cancel()
         selectedImage = nil
         scannedExpense = nil
+        draft = nil
         errorMessage = nil
         isLoading = false
         isReviewed = false
