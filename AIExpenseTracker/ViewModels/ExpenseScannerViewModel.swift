@@ -23,6 +23,11 @@ enum ThumbnailMaker {
     }
 }
 
+enum SaveOutcome: Equatable {
+    case saved
+    case duplicateFound([DuplicateMatch])
+}
+
 @MainActor
 final class ExpenseScannerViewModel: ObservableObject {
     @Published var selectedImage: UIImage?
@@ -33,6 +38,7 @@ final class ExpenseScannerViewModel: ObservableObject {
     @Published var isReviewed = false                // true once saved to history
     @Published var stage: ScanStage = .idle
     @Published var scanDuration: TimeInterval?
+    @Published private(set) var duplicateMatches: [DuplicateMatch] = []
     @Published var needsPhotoConsent = false         // text could not be read; photo upload needs the user's OK
 
     // The property the PhotosPicker binds to in ContentView
@@ -76,6 +82,7 @@ final class ExpenseScannerViewModel: ObservableObject {
         isReviewed = false
         scanDuration = nil
         needsPhotoConsent = false
+        duplicateMatches = []
         stage = .reading
         let started = Date()
 
@@ -123,10 +130,23 @@ final class ExpenseScannerViewModel: ObservableObject {
         draft = newDraft
     }
 
-    /// Saves the current draft to SwiftData. Throws if the draft is invalid. Saving twice is a no-op.
-    func save(in context: ModelContext) throws {
-        guard let draft, !isReviewed else { return }
+    /// Saves the current draft to SwiftData.
+    /// - Throws if the draft is invalid. Saving twice is a no-op.
+    /// - Returns `.duplicateFound` (and saves nothing) when History already holds a matching receipt,
+    ///   unless `allowDuplicate` is true. The UI then asks the user what to do.
+    @discardableResult
+    func save(in context: ModelContext, allowDuplicate: Bool = false) throws -> SaveOutcome {
+        guard let draft, !isReviewed else { return .saved }
         if let error = draft.validationError { throw error }
+
+        if !allowDuplicate {
+            let existing = try context.fetch(FetchDescriptor<SavedExpense>()).map(\.snapshot)
+            let matches = DuplicateDetector.findDuplicates(of: draft, in: existing)
+            if !matches.isEmpty {
+                duplicateMatches = matches
+                return .duplicateFound(matches)
+            }
+        }
 
         let thumbnail = selectedImage.flatMap { ThumbnailMaker.jpegData(from: $0) }
         guard let expense = SavedExpense.make(from: draft, thumbnailData: thumbnail) else {
@@ -134,7 +154,9 @@ final class ExpenseScannerViewModel: ObservableObject {
         }
         context.insert(expense)
         try context.save()
+        duplicateMatches = []
         isReviewed = true
+        return .saved
     }
 
     func reset() {
@@ -147,6 +169,7 @@ final class ExpenseScannerViewModel: ObservableObject {
         isReviewed = false
         scanDuration = nil
         needsPhotoConsent = false
+        duplicateMatches = []
         stage = .idle
         imageSelection = nil
     }

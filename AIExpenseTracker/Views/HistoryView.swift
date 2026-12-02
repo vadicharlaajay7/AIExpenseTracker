@@ -68,8 +68,14 @@ struct HistoryView: View {
     }
 
     // MARK: - List
+    private var possibleDuplicateIDs: Set<PersistentIdentifier> {
+        let flagged = DuplicateDetector.duplicateIndices(in: expenses.map(\.snapshot))
+        return Set(flagged.map { expenses[$0].persistentModelID })
+    }
+
     private var list: some View {
-        List {
+        let duplicateIDs = possibleDuplicateIDs
+        return List {
             Section {
                 HStack {
                     Text(selectedCategory == nil ? "All expenses" : selectedCategory!.rawValue)
@@ -83,7 +89,7 @@ struct HistoryView: View {
             ForEach(sections) { section in
                 Section {
                     ForEach(section.items) { expense in
-                        Button { editing = expense } label: { row(expense) }
+                        Button { editing = expense } label: { row(expense, isDuplicate: duplicateIDs.contains(expense.persistentModelID)) }
                             .buttonStyle(.plain)
                     }
                     .onDelete { offsets in delete(offsets, in: section.items) }
@@ -99,7 +105,7 @@ struct HistoryView: View {
         .listStyle(.insetGrouped)
     }
 
-    private func row(_ expense: SavedExpense) -> some View {
+    private func row(_ expense: SavedExpense, isDuplicate: Bool) -> some View {
         HStack(spacing: 12) {
             thumbnail(for: expense)
 
@@ -117,6 +123,12 @@ struct HistoryView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+                if isDuplicate {
+                    Label("Possible duplicate", systemImage: "doc.on.doc.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
             }
 
             Spacer()

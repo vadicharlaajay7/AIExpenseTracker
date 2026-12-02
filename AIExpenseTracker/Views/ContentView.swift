@@ -44,6 +44,7 @@ struct ContentView: View {
     @State private var showCamera = false
     @State private var cameraErrorMessage: String?
     @State private var showSaveError = false
+    @State private var showDuplicateAlert = false
     @State private var saveErrorMessage = ""
 
     var body: some View {
@@ -109,6 +110,12 @@ struct ContentView: View {
             } message: {
                 Text(cameraErrorMessage ?? "")
             }
+            .alert("Possible duplicate", isPresented: $showDuplicateAlert) {
+                Button("Save Anyway") { save(allowDuplicate: true) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(duplicateMessage)
+            }
             .alert("Couldn't save", isPresented: $showSaveError) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -117,14 +124,28 @@ struct ContentView: View {
         }
     }
 
-    private func save() {
+    private func save(allowDuplicate: Bool = false) {
         do {
-            try viewModel.save(in: modelContext)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            switch try viewModel.save(in: modelContext, allowDuplicate: allowDuplicate) {
+            case .saved:
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            case .duplicateFound:
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                showDuplicateAlert = true
+            }
         } catch {
             saveErrorMessage = error.localizedDescription
             showSaveError = true
         }
+    }
+
+    private var duplicateMessage: String {
+        guard let match = viewModel.duplicateMatches.first else { return "" }
+        let existing = match.existing
+        let amount = existing.total.formatted(.currency(code: existing.currency))
+        let date = existing.date.formatted(date: .abbreviated, time: .omitted)
+        let how = match.confidence == .exact ? "looks identical to" : "looks very similar to"
+        return "This receipt \(how) one you already saved: \(existing.merchantName), \(amount), \(date)."
     }
 
     // MARK: Preview card
