@@ -7,7 +7,6 @@ import SwiftUI
 import PhotosUI
 import SwiftData
 import Combine
-
 enum ThumbnailMaker {
     /// Small JPEG for the history list (keeps the database light).
     static func jpegData(from image: UIImage, maxDimension: CGFloat = 240) -> Data? {
@@ -34,6 +33,7 @@ final class ExpenseScannerViewModel: ObservableObject {
     @Published var isReviewed = false                // true once saved to history
     @Published var stage: ScanStage = .idle
     @Published var scanDuration: TimeInterval?
+    @Published var needsPhotoConsent = false         // text could not be read; photo upload needs the user's OK
 
     // The property the PhotosPicker binds to in ContentView
     @Published var imageSelection: PhotosPickerItem? = nil {
@@ -75,6 +75,7 @@ final class ExpenseScannerViewModel: ObservableObject {
         draft = nil
         isReviewed = false
         scanDuration = nil
+        needsPhotoConsent = false
         stage = .reading
         let started = Date()
 
@@ -88,11 +89,24 @@ final class ExpenseScannerViewModel: ObservableObject {
             scanDuration = Date().timeIntervalSince(started)
         } catch {
             guard !Task.isCancelled else { return }
+            if case ExpenseServiceError.needsPhotoConsent = error { needsPhotoConsent = true }
             errorMessage = error.localizedDescription
         }
 
         stage = .idle
         isLoading = false
+    }
+
+    /// Starts a scan for an image from the camera (cancels any scan already running).
+    func startScan(image: UIImage) {
+        scanTask?.cancel()
+        scanTask = Task { await analyzeReceipt(image: image) }
+    }
+
+    /// User agreed to send the unmasked photo this one time.
+    func retryWithPhotoUpload() {
+        AIPrivacySettings.allowPhotoUploadOnce()
+        retry()
     }
 
     /// Re-runs the scan on the image already on screen.
@@ -132,6 +146,7 @@ final class ExpenseScannerViewModel: ObservableObject {
         isLoading = false
         isReviewed = false
         scanDuration = nil
+        needsPhotoConsent = false
         stage = .idle
         imageSelection = nil
     }

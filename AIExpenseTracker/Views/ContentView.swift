@@ -6,6 +6,7 @@
 import SwiftUI
 import SwiftData
 import PhotosUI
+import VisionKit
 
 // MARK: - Category styling
 extension ExpenseCategory {
@@ -40,6 +41,8 @@ struct ContentView: View {
     @StateObject private var viewModel = ExpenseScannerViewModel()
 
     @State private var showEditor = false
+    @State private var showCamera = false
+    @State private var cameraErrorMessage: String?
     @State private var showSaveError = false
     @State private var saveErrorMessage = ""
 
@@ -48,7 +51,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     previewCard
-                    pickerButton
+                    captureButtons
                     resultSection
                 }
                 .padding(.horizontal, 20)
@@ -84,6 +87,27 @@ struct ContentView: View {
                 if let draft = viewModel.draft {
                     EditExpenseView(draft: draft, title: "Review Details") { viewModel.updateDraft($0) }
                 }
+            }
+            .fullScreenCover(isPresented: $showCamera) {
+                DocumentScannerView(
+                    onScan: { image in
+                        showCamera = false
+                        viewModel.startScan(image: image)
+                    },
+                    onCancel: { showCamera = false },
+                    onError: { error in
+                        showCamera = false
+                        cameraErrorMessage = error.localizedDescription
+                    }
+                )
+                .ignoresSafeArea()
+            }
+            .alert("Camera problem",
+                   isPresented: Binding(get: { cameraErrorMessage != nil },
+                                        set: { if !$0 { cameraErrorMessage = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(cameraErrorMessage ?? "")
             }
             .alert("Couldn't save", isPresented: $showSaveError) {
                 Button("OK", role: .cancel) {}
@@ -154,22 +178,43 @@ struct ContentView: View {
         .transition(.opacity)
     }
 
-    // MARK: Picker button
-    private var pickerButton: some View {
-        PhotosPicker(selection: $viewModel.imageSelection, matching: .images) {
-            Label(viewModel.selectedImage == nil ? "Choose Receipt" : "Scan Another",
-                  systemImage: "photo.on.rectangle.angled")
-                .font(.headline)
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(
-                    LinearGradient(colors: [.blue, .indigo], startPoint: .leading, endPoint: .trailing)
-                )
-                .clipShape(Capsule())
-                .opacity(viewModel.isLoading ? 0.5 : 1)
+    // MARK: Capture buttons
+    private var cameraAvailable: Bool { VNDocumentCameraViewController.isSupported }
+
+    private var captureButtons: some View {
+        VStack(spacing: 12) {
+            if cameraAvailable {
+                Button { showCamera = true } label: {
+                    Label("Scan with Camera", systemImage: "camera.viewfinder")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(LinearGradient(colors: [.blue, .indigo], startPoint: .leading, endPoint: .trailing))
+                        .clipShape(Capsule())
+                        .opacity(viewModel.isLoading ? 0.5 : 1)
+                }
+                .disabled(viewModel.isLoading)
+            }
+
+            PhotosPicker(selection: $viewModel.imageSelection, matching: .images) {
+                Label(viewModel.selectedImage == nil ? "Choose from Photos" : "Choose Another Photo",
+                      systemImage: "photo.on.rectangle.angled")
+                    .font(.headline)
+                    .foregroundColor(cameraAvailable ? .primary : .white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background {
+                        if cameraAvailable {
+                            Capsule().fill(Color(.tertiarySystemFill))
+                        } else {
+                            Capsule().fill(LinearGradient(colors: [.blue, .indigo], startPoint: .leading, endPoint: .trailing))
+                        }
+                    }
+                    .opacity(viewModel.isLoading ? 0.5 : 1)
+            }
+            .disabled(viewModel.isLoading)
         }
-        .disabled(viewModel.isLoading)
     }
 
     // MARK: Result section
@@ -224,6 +269,8 @@ struct ContentView: View {
                 detailRow(icon: "coloncurrencysign.circle", title: "Currency", value: currency)
             }
             .padding(20)
+
+            if !draft.items.isEmpty { itemsSection(draft.items, currency: currency) }
 
             if let error = draft.validationError {
                 Label("Fix before saving: \(error.localizedDescription)",
@@ -286,22 +333,56 @@ struct ContentView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button {
-                viewModel.retry()
-            } label: {
-                Label("Try Again", systemImage: "arrow.clockwise")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(Color.orange.opacity(0.15))
-                    .foregroundColor(.orange)
-                    .clipShape(Capsule())
+            if viewModel.needsPhotoConsent {
+                Button {
+                    viewModel.retryWithPhotoUpload()
+                } label: {
+                    Label("Send photo this once (not masked)", systemImage: "photo")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(Color.orange.opacity(0.15))
+                        .foregroundColor(.orange)
+                        .clipShape(Capsule())
+                }
+            } else {
+                Button {
+                    viewModel.retry()
+                } label: {
+                    Label("Try Again", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(Color.orange.opacity(0.15))
+                        .foregroundColor(.orange)
+                        .clipShape(Capsule())
+                }
             }
         }
         .frame(maxWidth: .infinity)
         .padding(24)
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func itemsSection(_ items: [LineItem], currency: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Items (\(items.count))")
+                .font(.subheadline.weight(.semibold))
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(item.quantity == 1 ? item.name : "\(item.name) × \(item.quantity.formatted())")
+                        .lineLimit(2)
+                    Spacer()
+                    Text(item.price.formatted(.currency(code: currency)))
+                        .fontWeight(.medium)
+                }
+                .font(.footnote)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 16)
     }
 
     // MARK: Small components

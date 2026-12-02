@@ -9,6 +9,9 @@ const ALLOWED_TOP_LEVEL = new Set(["contents", "generationConfig"]);
 const ALLOWED_CONTENT_KEYS = new Set(["parts", "role"]);
 const ALLOWED_PART_KEYS = new Set(["text", "inlineData"]);
 const ALLOWED_MIME = new Set(["image/jpeg", "image/png"]);
+const ALLOWED_GENERATION_KEYS = new Set([
+  "responseMimeType", "responseSchema", "temperature", "thinkingConfig", "maxOutputTokens",
+]);
 
 export function isAllowedModel(model, allowedCsv) {
   const allowed = (allowedCsv || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -57,7 +60,15 @@ export function validateRequestBody(body) {
     }
   }
 
-  const maxTokens = body.generationConfig?.maxOutputTokens;
+  const config = body.generationConfig;
+  if (typeof config !== "object" || config === null || Array.isArray(config)) {
+    return "generationConfig is required";
+  }
+  for (const key of Object.keys(config)) {
+    if (!ALLOWED_GENERATION_KEYS.has(key)) return `generationConfig field not allowed: ${key}`;
+  }
+
+  const maxTokens = config.maxOutputTokens;
   if (typeof maxTokens !== "number" || maxTokens < 1 || maxTokens > MAX_OUTPUT_TOKENS) {
     return `generationConfig.maxOutputTokens is required and must be between 1 and ${MAX_OUTPUT_TOKENS}`;
   }

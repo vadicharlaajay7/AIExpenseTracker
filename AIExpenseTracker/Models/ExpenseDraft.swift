@@ -15,6 +15,7 @@ struct ExpenseDraft: Equatable {
     var currency: String
     var category: ExpenseCategory
     var isSubscription: Bool
+    var items: [LineItem] = []
 
     enum ValidationError: LocalizedError, Equatable {
         case emptyMerchant, invalidTotal, invalidTax, taxExceedsTotal, invalidCurrency
@@ -73,7 +74,8 @@ extension ExpenseDraft {
                   taxText: String(describing: receipt.taxAmount),
                   currency: receipt.currencyCode,
                   category: receipt.category,
-                  isSubscription: receipt.isSubscription)
+                  isSubscription: receipt.isSubscription,
+                  items: LineItem.cleaned(receipt.items ?? []))
     }
 
     init(saved: SavedExpense) {
@@ -83,6 +85,7 @@ extension ExpenseDraft {
                   taxText: String(describing: saved.taxAmount),
                   currency: saved.currency,
                   category: saved.category,
-                  isSubscription: saved.isSubscription)
+                  isSubscription: saved.isSubscription,
+                  items: saved.items)
     }
 }

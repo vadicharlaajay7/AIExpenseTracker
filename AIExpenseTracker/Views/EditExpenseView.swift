@@ -62,6 +62,22 @@ struct EditExpenseView: View {
                     Toggle("Recurring subscription", isOn: $draft.isSubscription)
                 }
 
+                if !draft.items.isEmpty {
+                    Section("Items (\(draft.items.count)) · swipe to remove a wrong one") {
+                        ForEach(Array(draft.items.enumerated()), id: \.offset) { _, item in
+                            HStack {
+                                Text(item.quantity == 1 ? item.name : "\(item.name) × \(item.quantity.formatted())")
+                                    .lineLimit(2)
+                                Spacer()
+                                Text(item.price.formatted())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.footnote)
+                        }
+                        .onDelete { draft.items.remove(atOffsets: $0) }
+                    }
+                }
+
                 if let error = draft.validationError {
                     Section {
                         Label(error.localizedDescription, systemImage: "exclamationmark.triangle.fill")

@@ -29,6 +29,7 @@ struct ExpenseReceipt: Codable, Equatable {
     let currency: String        // ISO 4217, e.g. "INR", "USD"
     let category: ExpenseCategory
     let isSubscription: Bool
+    var items: [LineItem]? = nil   // optional: older responses and tests have no items
 
     // MARK: - UI Helpers
     var parsedDate: Date? {

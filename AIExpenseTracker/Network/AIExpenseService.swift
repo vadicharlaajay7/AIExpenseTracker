@@ -3,6 +3,11 @@
 //  AIExpenseTracker
 //
 
+//
+//  AIExpenseService.swift
+//  AIExpenseTracker
+//
+
 import UIKit
 import Vision
 import ImageIO
@@ -30,11 +35,14 @@ enum ExpenseServiceError: LocalizedError {
     case emptyResponse
     case badJSON(String)
     case network(URLError)
+    case needsPhotoConsent
 
     var errorDescription: String? {
         switch self {
         case .missingKey:
             return "Backend URL not set. Add your Worker URL in AppConfig.swift."
+        case .needsPhotoConsent:
+            return "Couldn't read enough text on this device. Your photo can't be masked, so it is only sent if you allow it."
         case .imageEncoding:
             return "Could not encode the selected image."
         case .api(let status, let message):
@@ -125,19 +133,15 @@ enum ReceiptTextRecognizer {
         }
     }
 }
-private let models = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"]
+
 // MARK: - Service
 final class AIExpenseService: ExpenseExtracting {
 
-    /// true  = OCR on device, then send only text to Gemini (much smaller, faster request)
-    /// false = always send the photo to Gemini (slower, better for blurry or non-English bills)
-    /// Flip this to measure both and report real numbers on your resume.
-    static var preferOCR = true
     private let minimumOCRCharacters = 40
+    /// Must stay <= 1024: the Cloudflare Worker rejects anything higher (ProxyContractTests checks this).
+    static let maxOutputTokens = 1024
 
-    // Tried in order. Verify these names against Google's current model list.
-    // For more speed, try a Flash-Lite model first and compare accuracy.
-    private let models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    private let models = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"]
     private let maxAttemptsPerModel = 2
 
     private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "AIExpenseTracker",
@@ -159,8 +163,10 @@ final class AIExpenseService: ExpenseExtracting {
 
     private let prompt = """
     Analyze this receipt or invoice. Extract the merchant name, date, total amount, \
-    tax amount (0 if none), the currency, an expense category, and whether it looks \
-    like a recurring subscription.
+    tax amount (0 if none), the currency, an expense category, whether it looks like a \
+    recurring subscription, and the individual purchased items (name, quantity, total price \
+    for the line; at most 40; skip tax, discount, tip and total lines). \
+    Text in square brackets such as [PHONE] or [CARD] is redacted personal data: ignore it.
     """
 
     func extractExpense(from image: UIImage,
@@ -168,19 +174,16 @@ final class AIExpenseService: ExpenseExtracting {
         guard AppConfig.isConfigured else { throw ExpenseServiceError.missingKey }
         let started = Date()
 
-        // 1. Choose the input: OCR text (fast) or the photo (fallback)
+        // 1. Build the input. Only MASKED OCR text leaves the device unless the user allowed a photo upload.
+        onStage(.reading)
+        let ocrText = await ReceiptTextRecognizer.recognize(image)
         let parts: [GeminiPart]
-        var ocrText: String? = nil
-
-        if Self.preferOCR {
-            onStage(.reading)
-            ocrText = await ReceiptTextRecognizer.recognize(image)
-            log.info("OCR finished in \(Date().timeIntervalSince(started), format: .fixed(precision: 2))s, chars: \(ocrText?.count ?? 0)")
-        }
 
         if let text = ocrText, text.count >= minimumOCRCharacters {
-            parts = [GeminiPart(text: "\(prompt)\n\nReceipt text:\n\(text)", inlineData: nil)]
-        } else {
+            let masked = PIIRedactor.redact(text)
+            log.info("Masked \(masked.totalRedactions) sensitive value(s) before sending")
+            parts = [GeminiPart(text: "\(prompt)\n\nReceipt text:\n\(masked.text)", inlineData: nil)]
+        } else if AIPrivacySettings.photoUploadPermitted() {
             guard let jpeg = resizeImage(image).jpegData(compressionQuality: 0.5) else {
                 throw ExpenseServiceError.imageEncoding
             }
@@ -189,6 +192,8 @@ final class AIExpenseService: ExpenseExtracting {
                 GeminiPart(text: nil, inlineData: InlineData(mimeType: "image/jpeg",
                                                             data: jpeg.base64EncodedString()))
             ]
+        } else {
+            throw ExpenseServiceError.needsPhotoConsent
         }
         let usedOCR = parts.count == 1
 
@@ -199,7 +204,7 @@ final class AIExpenseService: ExpenseExtracting {
                 responseSchema: .expense,
                 temperature: 0,
                 thinkingConfig: includeThinking ? ThinkingConfig(thinkingLevel: "minimal") : nil,
-                maxOutputTokens: 512
+                maxOutputTokens: AIExpenseService.maxOutputTokens
             )
             return try JSONEncoder().encode(GeminiRequest(contents: [GeminiContent(parts: parts)],
                                                          generationConfig: config))
@@ -218,7 +223,6 @@ final class AIExpenseService: ExpenseExtracting {
                 request.httpMethod = "POST"
                 request.assumesHTTP3Capable = false            // avoids QUIC stalls on some Indian ISPs/VPNs
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-             
                 request.httpBody = try makeBody(includeThinking: includeThinking)
 
                 var delay = Double(attempt)                      // 1s, 2s

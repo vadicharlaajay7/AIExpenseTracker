@@ -17,6 +17,7 @@ final class SavedExpense {
     var isSubscription: Bool
     var createdAt: Date
     @Attribute(.externalStorage) var thumbnailData: Data?
+    var itemsData: Data?          // line items as JSON (optional property = automatic lightweight migration)
 
     init(merchantName: String,
          date: Date,
@@ -43,19 +44,31 @@ final class SavedExpense {
         set { categoryRaw = newValue.rawValue }
     }
 
+    var items: [LineItem] {
+        get {
+            guard let itemsData else { return [] }
+            return (try? JSONDecoder().decode([LineItem].self, from: itemsData)) ?? []
+        }
+        set {
+            itemsData = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue))
+        }
+    }
+
     var formattedTotal: String { totalAmount.formatted(.currency(code: currency)) }
 
     /// Returns nil if the draft is invalid, so bad data can never reach the store.
     static func make(from draft: ExpenseDraft, thumbnailData: Data?) -> SavedExpense? {
         guard draft.validationError == nil, let total = draft.total, let tax = draft.tax else { return nil }
-        return SavedExpense(merchantName: draft.merchantName.trimmingCharacters(in: .whitespacesAndNewlines),
-                            date: draft.date,
-                            totalAmount: total,
-                            taxAmount: tax,
-                            currency: draft.currencyCode,
-                            category: draft.category,
-                            isSubscription: draft.isSubscription,
-                            thumbnailData: thumbnailData)
+        let expense = SavedExpense(merchantName: draft.merchantName.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   date: draft.date,
+                                   totalAmount: total,
+                                   taxAmount: tax,
+                                   currency: draft.currencyCode,
+                                   category: draft.category,
+                                   isSubscription: draft.isSubscription,
+                                   thumbnailData: thumbnailData)
+        expense.items = LineItem.cleaned(draft.items)
+        return expense
     }
 
     /// Applies an edited draft. Returns false (and changes nothing) if the draft is invalid.
@@ -69,6 +82,7 @@ final class SavedExpense {
         currency = draft.currencyCode
         category = draft.category
         isSubscription = draft.isSubscription
+        items = LineItem.cleaned(draft.items)
         return true
     }
 }

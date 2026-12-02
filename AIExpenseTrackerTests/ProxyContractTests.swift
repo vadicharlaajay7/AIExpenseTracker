@@ -2,7 +2,7 @@ import XCTest
 @testable import AIExpenseTracker
 
 /// Guards the contract with the Cloudflare Worker (worker/src/validate.js).
-/// If someone adds a new field to the request body, this fails before the Worker starts returning 400s.
+/// If the app starts sending a field the Worker rejects, this fails before users see HTTP 400s.
 final class ProxyContractTests: XCTestCase {
 
     private func encodedRequest(withImage: Bool) throws -> [String: Any] {
@@ -16,7 +16,7 @@ final class ProxyContractTests: XCTestCase {
                                                responseSchema: .expense,
                                                temperature: 0,
                                                thinkingConfig: ThinkingConfig(thinkingLevel: "minimal"),
-                                               maxOutputTokens: 512)
+                                               maxOutputTokens: AIExpenseService.maxOutputTokens)
         )
         let data = try JSONEncoder().encode(request)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -39,12 +39,30 @@ final class ProxyContractTests: XCTestCase {
         }
     }
 
-    func testMaxOutputTokensIsPresentAndWithinWorkerLimit() throws {
+    func testGenerationConfigUsesOnlyAllowedKeys() throws {
         let json = try encodedRequest(withImage: false)
         let config = try XCTUnwrap(json["generationConfig"] as? [String: Any])
-        let tokens = try XCTUnwrap(config["maxOutputTokens"] as? Int)
-        XCTAssertLessThanOrEqual(tokens, 1024)
+        let allowed: Set<String> = ["responseMimeType", "responseSchema", "temperature", "thinkingConfig", "maxOutputTokens"]
+        XCTAssertTrue(Set(config.keys).isSubset(of: allowed), "Unexpected generationConfig keys: \(config.keys)")
     }
 
-  
+    func testMaxOutputTokensIsTheRealServiceValueAndWithinTheWorkerLimit() {
+        XCTAssertGreaterThan(AIExpenseService.maxOutputTokens, 0)
+        XCTAssertLessThanOrEqual(AIExpenseService.maxOutputTokens, 1024)
+    }
+
+    func testSchemaAsksForLineItemsButDoesNotRequireThem() throws {
+        let json = try encodedRequest(withImage: false)
+        let config = try XCTUnwrap(json["generationConfig"] as? [String: Any])
+        let schema = try XCTUnwrap(config["responseSchema"] as? [String: Any])
+        let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+        let items = try XCTUnwrap(properties["items"] as? [String: Any])
+
+        XCTAssertEqual(items["type"] as? String, "ARRAY")
+        let element = try XCTUnwrap(items["items"] as? [String: Any])
+        XCTAssertEqual(element["type"] as? String, "OBJECT")
+
+        let required = try XCTUnwrap(schema["required"] as? [String])
+        XCTAssertFalse(required.contains("items"))                 // a receipt with no items must still parse
+    }
 }
